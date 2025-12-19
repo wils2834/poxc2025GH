@@ -1,0 +1,269 @@
+# ==============================================================================
+# POXC Greenhouse Analysis - 2025
+# Permanganate Oxidizable Carbon Analysis
+# ==============================================================================
+
+# Load Required Packages -------------------------------------------------------
+library(lme4)
+library(lmerTest)
+library(emmeans)
+library(multcompView)
+library(dplyr)
+library(ggplot2)
+library(tidyr)
+library(rstatix)
+library(MASS)
+
+# Data Import and Cleaning -----------------------------------------------------
+
+# Read data
+ghpoxc <- read.csv("C:\\Users\\swils\\Downloads\\01 Projects\\Root Greenhouse 2025\\POXC2025\\Allruns2025POXC.csv")
+
+# Clean column names
+colnames(ghpoxc) <- make.names(colnames(ghpoxc), unique = TRUE)
+names(ghpoxc) <- iconv(names(ghpoxc), from = "latin1", to = "UTF-8", sub = "")
+
+# Inspect data structure
+cat("\n=== Data Structure ===\n")
+print(names(ghpoxc))
+print(head(ghpoxc))
+print(table(ghpoxc$Type_of_Sample))
+print(table(ghpoxc$Depth))
+print(table(ghpoxc$Rep_in_Field))
+
+# Remove negative, NA values, and missing treatment/depth info
+ghpoxc_clean <- ghpoxc %>%
+  filter(
+    !is.na(Avg_runs) & Avg_runs >= 0,
+    !is.na(Type_of_Sample) & Type_of_Sample != "",
+    !is.na(Depth) & Depth != ""
+  )
+
+cat("\n=== Data Cleaning Summary ===\n")
+cat("Original rows:", nrow(ghpoxc), "\n")
+cat("Cleaned rows:", nrow(ghpoxc_clean), "\n")
+cat("Rows removed:", nrow(ghpoxc) - nrow(ghpoxc_clean), "\n")
+
+# Set factor levels in logical order
+ghpoxc_clean$Type_of_Sample <- factor(
+  ghpoxc_clean$Type_of_Sample,
+  levels = c("Pre-Collection", "1daypost-firstcut", "1daypre-secondcut",
+             "1daypost-secondcut", "1daypre-thirdcut", "1daypost-thirdcut",
+             "1daypre-termination", "termination")
+)
+
+# Convert date column
+ghpoxc_clean$Date_Collected <- as.Date(ghpoxc_clean$Date_Collected, format = "%m/%d/%Y")
+
+# Summary Statistics -----------------------------------------------------------
+
+cat("\n=== Summary by Treatment Type ===\n")
+summary_type <- ghpoxc_clean %>%
+  group_by(Type_of_Sample) %>%
+  summarise(
+    n = n(),
+    Mean = mean(Avg_runs),
+    SD = sd(Avg_runs),
+    Min = min(Avg_runs),
+    Max = max(Avg_runs)
+  )
+print(summary_type)
+
+cat("\n=== Summary by Depth ===\n")
+summary_depth <- ghpoxc_clean %>%
+  group_by(Depth) %>%
+  summarise(
+    n = n(),
+    Mean = mean(Avg_runs),
+    SD = sd(Avg_runs)
+  )
+print(summary_depth)
+
+cat("\n=== Summary by Treatment Type and Depth ===\n")
+summary_table <- ghpoxc_clean %>%
+  group_by(Type_of_Sample, Depth) %>%
+  summarise(
+    n = n(),
+    Mean = mean(Avg_runs),
+    SD = sd(Avg_runs),
+    SE = SD / sqrt(n()),
+    Min = min(Avg_runs),
+    Max = max(Avg_runs),
+    Range = Max - Min,
+    CV = (SD / Mean) * 100,
+    .groups = 'drop'
+  ) %>%
+  arrange(Type_of_Sample, Depth)
+print(summary_table)
+
+# Linear Mixed Effects Models --------------------------------------------------
+
+cat("\n=== Model 1: Treatment Type Effect ===\n")
+model_type_log <- lmer(log(Avg_runs) ~ Type_of_Sample + (1|Rep_in_Field), 
+                       data = ghpoxc_clean)
+print(summary(model_type_log))
+
+# Diagnostic plots
+par(mfrow = c(2, 2))
+plot(model_type_log, main = "Residuals vs Fitted")
+qqnorm(residuals(model_type_log), main = "Q-Q Plot of Residuals")
+qqline(residuals(model_type_log), col = "red", lwd = 2)
+hist(residuals(model_type_log), breaks = 20, main = "Histogram of Residuals", 
+     xlab = "Residuals", col = "lightblue")
+plot(fitted(model_type_log), sqrt(abs(residuals(model_type_log))), 
+     main = "Scale-Location", xlab = "Fitted values", ylab = "√|Residuals|")
+par(mfrow = c(1, 1))
+
+# Shapiro-Wilk test for normality
+shapiro_type <- shapiro.test(residuals(model_type_log))
+cat("\nShapiro-Wilk test p-value:", shapiro_type$p.value, "\n")
+
+# Estimated marginal means
+emm_type <- emmeans(model_type_log, "Type_of_Sample")
+emm_type_back <- summary(emm_type, type = "response")
+cat("\n=== Back-transformed EMMs (Treatment Type) ===\n")
+print(emm_type_back)
+
+# Compact letter display
+cld_type <- cld(emm_type, Letters = letters, adjust = "tukey")
+cat("\n=== Compact Letter Display (Treatment Type) ===\n")
+print(cld_type)
+
+cat("\n=== Model 2: Depth Effect ===\n")
+model_depth_log <- lmer(log(Avg_runs) ~ Depth + (1|Rep_in_Field), 
+                        data = ghpoxc_clean)
+print(summary(model_depth_log))
+
+# Shapiro-Wilk test
+shapiro_depth <- shapiro.test(residuals(model_depth_log))
+cat("\nShapiro-Wilk test p-value:", shapiro_depth$p.value, "\n")
+
+# EMMs for depth
+emm_depth <- emmeans(model_depth_log, "Depth")
+emm_depth_back <- summary(emm_depth, type = "response")
+cat("\n=== Back-transformed EMMs (Depth) ===\n")
+print(emm_depth_back)
+
+cld_depth <- cld(emm_depth, Letters = letters, adjust = "tukey")
+cat("\n=== Compact Letter Display (Depth) ===\n")
+print(cld_depth)
+
+cat("\n=== Model 3: Interaction Model ===\n")
+model_full_log <- lmer(log(Avg_runs) ~ Type_of_Sample * Depth + (1|Rep_in_Field), 
+                       data = ghpoxc_clean)
+print(summary(model_full_log))
+
+# Test for interaction significance
+cat("\n=== ANOVA: Testing Interaction Effect ===\n")
+print(anova(model_full_log))
+
+# Visualizations ---------------------------------------------------------------
+
+# Prepare letter labels for plots
+letters_type_df <- as.data.frame(cld_type) %>%
+  dplyr::select(Type_of_Sample, .group) %>%
+  dplyr::rename(label = .group)
+
+letters_depth_df <- as.data.frame(cld_depth) %>%
+  dplyr::select(Depth, .group) %>%
+  dplyr::rename(label = .group)
+
+# Plot 1: Boxplot by Treatment Type
+p1 <- ggplot(ghpoxc_clean, aes(x = Type_of_Sample, y = Avg_runs, fill = Type_of_Sample)) +
+  geom_boxplot(color = "black", alpha = 0.8) +
+  geom_text(data = letters_type_df, 
+            aes(x = Type_of_Sample, label = label),
+            y = max(ghpoxc_clean$Avg_runs) * 1.05,
+            inherit.aes = FALSE, size = 5, fontface = "bold") +
+  labs(title = "Permanganate Oxidizable Carbon by Sample Type",
+       x = NULL,
+       y = "moles permanganate reduced per kg soil") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 12, face = "bold"),
+        axis.text.y = element_text(size = 11, face = "bold"),
+        axis.title.y = element_text(size = 14, face = "bold"),
+        plot.title = element_text(size = 16, face = "bold", hjust = 0.5),
+        panel.border = element_rect(color = "black", fill = NA, linewidth = 1),
+        legend.position = "none") +
+  scale_fill_brewer(palette = "Set3")
+print(p1)
+
+# Plot 2: Boxplot by Depth
+p2 <- ggplot(ghpoxc_clean, aes(x = Depth, y = Avg_runs, fill = Depth)) +
+  geom_boxplot(color = "black", alpha = 0.6) +
+  geom_text(data = letters_depth_df, 
+            aes(x = Depth, label = label),
+            y = max(ghpoxc_clean$Avg_runs) * 1.05,
+            inherit.aes = FALSE, size = 6, fontface = "bold") +
+  labs(title = "Permanganate Oxidizable Carbon by Depth",
+       x = "Soil Depth (cm)",
+       y = "moles permanganate reduced per kg soil") +
+  theme_minimal() +
+  theme(axis.text = element_text(size = 12, face = "bold"),
+        axis.title = element_text(size = 14, face = "bold"),
+        plot.title = element_text(size = 16, face = "bold", hjust = 0.5),
+        panel.border = element_rect(color = "black", fill = NA, linewidth = 1),
+        legend.position = "none") +
+  scale_fill_brewer(palette = "Blues")
+print(p2)
+
+# Plot 3: Faceted by Depth
+p3 <- ggplot(ghpoxc_clean, aes(x = Type_of_Sample, y = Avg_runs, fill = Type_of_Sample)) +
+  geom_boxplot(alpha = 0.7) +
+  facet_wrap(~ Depth, scales = "free_y") +
+  labs(title = "POXC Across Sample Types by Depth",
+       x = NULL,
+       y = "moles permanganate reduced per kg soil") +
+  theme_bw() +
+  theme(axis.text.x = element_blank(),
+        axis.text.y = element_text(face = "bold", size = 11),
+        axis.title.y = element_text(face = "bold", size = 13),
+        legend.title = element_blank(),
+        legend.text = element_text(face = "bold", size = 9),
+        strip.text = element_text(face = "bold", size = 11),
+        plot.title = element_text(face = "bold", size = 15, hjust = 0.5)) +
+  scale_fill_brewer(palette = "Set3")
+print(p3)
+
+# Plot 4: Time Series
+time_summary <- ghpoxc_clean %>%
+  filter(!is.na(Date_Collected)) %>%
+  group_by(Date_Collected, Depth) %>%
+  summarise(Mean_POXC = mean(Avg_runs),
+            SD = sd(Avg_runs),
+            SE = SD / sqrt(n()),
+            .groups = 'drop')
+
+if(nrow(time_summary) > 0) {
+  p4 <- ggplot(time_summary, aes(x = Date_Collected, y = Mean_POXC, 
+                                 color = Depth, group = Depth)) +
+    geom_line(linewidth = 1.2) +
+    geom_point(size = 3) +
+    geom_errorbar(aes(ymin = Mean_POXC - SE, ymax = Mean_POXC + SE), width = 5) +
+    labs(title = "POXC Over Time by Depth",
+         x = "Date",
+         y = "Mean POXC (moles permanganate reduced per kg soil)") +
+    theme_minimal() +
+    theme(axis.text = element_text(size = 11, face = "bold"),
+          axis.title = element_text(size = 13, face = "bold"),
+          plot.title = element_text(size = 15, face = "bold", hjust = 0.5),
+          legend.title = element_text(size = 11, face = "bold"),
+          legend.text = element_text(size = 10, face = "bold")) +
+    scale_color_brewer(palette = "Dark2")
+  print(p4)
+}
+
+# Plot 5: Coefficient of Variation
+p5 <- ggplot(summary_table, aes(x = Type_of_Sample, y = CV, fill = Depth)) +
+  geom_bar(stat = "identity", position = "dodge", color = "black") +
+  labs(title = "Coefficient of Variation by Treatment and Depth",
+       x = NULL,
+       y = "CV (%)") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 11, face = "bold"),
+        axis.text.y = element_text(size = 11, face = "bold"),
+        plot.title = element_text(size = 15, face = "bold", hjust = 0.5)) +
+  scale_fill_brewer(palette = "Blues")
+print(p5)
+
+cat("Results exported to CSV files.\n")
